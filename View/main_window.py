@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 from tkinter import filedialog as fd
 
 import customtkinter as ctk
 from PIL import Image
-from tkinterdnd2 import DND_FILES, TkinterDnD
+from tkinterdnd2 import DND_FILES, REFUSE_DROP, TkinterDnD
 
 from constants import APP_NAME, PACKETS, TABLE_EXTS, VERSION, WORD_EXTS, resource
 
@@ -28,7 +29,7 @@ def _load_icons():
         return ctk.CTkImage(light_image=img, dark_image=img, size=size)
 
     ICONS.update(folder=load("icons/folder.png"), trash=load("icons/trash.png", (16, 16)),
-                 plus=load("icons/plus.png", (16, 16)), sun=load("icons/sun.png"),
+                 sun=load("icons/sun.png"),
                  moon=load("icons/moon.png"), logo=load("logo.png", (36, 36)))
 
 
@@ -112,18 +113,16 @@ class MainWindow(ctk.CTk, TkinterDnD.DnDWrapper):
         ctk.set_default_color_theme("blue")
         _load_icons()
         self.title(f"{APP_NAME} {VERSION}")
-        ico = resource("exe_belly/app_icon.ico")
-        if ico.exists():
-            try:
-                self.iconbitmap(str(ico))   # на macOS .ico не поддерживается: молча пропускаем
-            except Exception:
-                pass
-        self.geometry("680x760")
+        self._set_icon(self)
+        self._place(680, 760)
         self.minsize(620, 560)
         self.controller = None   # ставит Controller
         self.rows: list[WordRow] = []
         self._build()
+        self._build_overlay()
         self.drop_target_register(DND_FILES)
+        self.dnd_bind("<<DropEnter>>", self._on_drag_enter)
+        self.dnd_bind("<<DropLeave>>", lambda _e: self._overlay.place_forget())
         self.dnd_bind("<<Drop>>", self._on_drop)
 
     # ── построение ────────────────────────────────────────────────────────────
@@ -136,10 +135,11 @@ class MainWindow(ctk.CTk, TkinterDnD.DnDWrapper):
         ctk.CTkLabel(hdr, text=VERSION, font=("Arial", 10), text_color="gray").pack(
             side="left", padx=(6, 0), pady=(4, 0))
         c = lambda name: (lambda *a: getattr(self.controller, name)(*a))
+        # картинку даём сразу при создании: configure(image=...) у кнопки без картинки её не показывает
         self.theme_btn = ctk.CTkButton(hdr, text="", width=40, height=40, command=self._toggle_theme,
+                                       image=self._theme_icon(),
                                        fg_color=("gray70", "gray30"), hover_color=("gray60", "gray40"))
         self.theme_btn.pack(side="right")
-        self._show_theme_icon()
 
         self.table = TablePanel(self, on_pick=self._pick_table, on_clear=c("clear_table"),
                                 on_sheet=c("select_sheet"), on_column=c("select_column"),
@@ -149,7 +149,7 @@ class MainWindow(ctk.CTk, TkinterDnD.DnDWrapper):
         wh = ctk.CTkFrame(self, fg_color="transparent")
         wh.pack(fill="x", padx=20, pady=(14, 4))
         ctk.CTkLabel(wh, text="ПИСЬМА (WORD)", font=("Arial", 13, "bold")).pack(side="left")
-        ctk.CTkButton(wh, text=" Добавить", image=ICONS["plus"], compound="left", height=30,
+        ctk.CTkButton(wh, text="+ Добавить", height=30,
                       text_color=("black", "white"), command=self._pick_words, **GRAY_BTN).pack(side="right")
 
         self.words = ctk.CTkScrollableFrame(self, corner_radius=8, border_width=1)
@@ -187,6 +187,42 @@ class MainWindow(ctk.CTk, TkinterDnD.DnDWrapper):
         self.details = ctk.CTkTextbox(self, height=130, font=("Arial", 12), wrap="word",
                                       border_width=1, corner_radius=6)
 
+    @staticmethod
+    def _set_icon(win):
+        ico = resource("exe_belly/app_icon.ico")
+        if ico.exists():
+            try:
+                win.iconbitmap(str(ico))   # на macOS .ico не поддерживается: молча пропускаем
+            except Exception:
+                pass
+
+    def _work_area(self) -> tuple[int, int, int, int]:
+        """Свободная часть экрана (без панели задач) в настоящих пикселях: x, y, ширина, высота.
+        На Windows winfo_screenwidth отдаёт пиксели с учётом масштаба (2560 -> 1707 при 150 %),
+        а позиция окна задаётся в настоящих пикселях. Поэтому там спрашиваем систему."""
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
+                r = wintypes.RECT()
+                ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0)   # SPI_GETWORKAREA
+                return r.left, r.top, r.right - r.left, r.bottom - r.top
+            except Exception:
+                pass
+        return 0, 0, self.winfo_screenwidth(), self.winfo_screenheight() - 60
+
+    def _place(self, width: int, height: int):
+        """Окно по центру рабочей области и целиком на экране.
+        Размер - в пикселях без масштаба (как везде в customtkinter), позиция - в настоящих."""
+        scale = ctk.ScalingTracker.get_window_scaling(self)
+        left, top, area_w, area_h = self._work_area()
+        title = round(40 * scale)                                   # заголовок окна
+        height = min(height, int((area_h - title) / scale))         # маленький экран: окно ниже
+        w, h = round(width * scale), round(height * scale)
+        x = left + max(0, (area_w - w) // 2)
+        y = top + max(0, (area_h - h - title) // 2)
+        self.geometry(f"{width}x{height}+{x}+{y}")
+
     # ── выбор файлов ──────────────────────────────────────────────────────────
 
     def _pick_table(self):
@@ -210,11 +246,61 @@ class MainWindow(ctk.CTk, TkinterDnD.DnDWrapper):
         self._show_theme_icon()
         self.controller.save_appearance(new)
 
+    @staticmethod
+    def _theme_icon():
+        return ICONS["sun"] if ctk.get_appearance_mode() == "Dark" else ICONS["moon"]
+
     def _show_theme_icon(self):
-        self.theme_btn.configure(image=ICONS["sun"] if ctk.get_appearance_mode() == "Dark" else ICONS["moon"])
+        self.theme_btn.configure(image=self._theme_icon())
+
+    # ── перетаскивание: подсказка, куда бросать (как в SimpleExcelCopypaster) ──
+
+    def _build_overlay(self):
+        """Две зоны поверх окна, видны только пока над окном тащат файлы."""
+        self._overlay = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
+        self._ov_table = ctk.CTkFrame(self._overlay, fg_color=("gray95", "gray5"),
+                                      border_width=4, border_color="#3498db", corner_radius=16)
+        ctk.CTkLabel(self._ov_table, text="⬆  Главная таблица (Excel)", font=("Arial", 20, "bold"),
+                     text_color="#3498db").place(relx=0.5, rely=0.5, anchor="center")
+        self._ov_words = ctk.CTkFrame(self._overlay, fg_color=("gray95", "gray5"),
+                                      border_width=4, border_color="#e67e22", corner_radius=16)
+        ctk.CTkLabel(self._ov_words, text="⬇  Письма (Word)", font=("Arial", 20, "bold"),
+                     text_color="#e67e22").place(relx=0.5, rely=0.5, anchor="center")
+
+    def _split_y(self) -> int:
+        """Граница зон в пикселях окна: низ панели главной таблицы."""
+        return self.table.winfo_y() + self.table.winfo_height() + 6
+
+    def _drops_closed(self) -> bool:
+        """Сейчас бросать файлы нельзя: идёт работа или открыто окно с вопросом/ошибкой."""
+        return self.controller.busy or self.grab_current() is not None
+
+    def _on_drag_enter(self, _event):
+        if self._drops_closed():
+            return REFUSE_DROP
+        h = max(self.winfo_height(), 1)
+        split = self._split_y() / h
+        self._ov_table.place(relx=0.02, rely=0.01, relwidth=0.96, relheight=split - 0.02)
+        self._ov_words.place(relx=0.02, rely=split + 0.01, relwidth=0.96, relheight=0.98 - split - 0.01)
+        self._overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
+        self._overlay.lift()
+        self.update_idletasks()
+        return _event.action
 
     def _on_drop(self, event):
-        self.controller.drop([Path(p) for p in parse_drop(event.data)])
+        self._overlay.place_forget()
+        if self._drops_closed():
+            grab = self.grab_current()
+            if grab is not None:
+                grab.focus_force()
+            return REFUSE_DROP
+        self.focus_force()
+        paths = [Path(p) for p in parse_drop(event.data)]
+        if event.y_root - self.winfo_rooty() < self._split_y():
+            self.controller.drop_table(paths)
+        else:
+            self.controller.drop_words(paths)
+        return event.action
 
     # ── что показывает Controller ─────────────────────────────────────────────
 
@@ -257,12 +343,34 @@ class MainWindow(ctk.CTk, TkinterDnD.DnDWrapper):
             self.details.pack_forget()
             self.status.pack_configure(pady=(8, 12))
 
+    def show_error(self, title: str, text: str):
+        """Окно с ошибкой и кнопкой «Понятно».
+        Открывается после выхода из обработчика drag&drop: иначе Проводник ждёт, пока окно закроют."""
+        self.after(10, lambda: self._error_window(title, text))
+
+    def _error_window(self, title: str, text: str):
+        win = ctk.CTkToplevel(self)
+        win.title(title)
+        win.geometry(f"460x200+{self.winfo_rootx() + 100}+{self.winfo_rooty() + 200}")
+        win.resizable(False, False)
+        win.transient(self)
+        win.after(250, lambda: self._set_icon(win))
+        ctk.CTkLabel(win, text=text, justify="left", wraplength=420, text_color=COLORS["red"],
+                     font=("Arial", 13)).pack(anchor="w", padx=20, pady=(20, 10), fill="both", expand=True)
+        ctk.CTkButton(win, text="Понятно", command=win.destroy, width=120, **GRAY_BTN,
+                      text_color=("black", "white")).pack(pady=(0, 16))
+        win.after(50, lambda: (win.grab_set(), win.focus_force()))
+        win.bind("<Return>", lambda _e: win.destroy())
+        win.bind("<Escape>", lambda _e: win.destroy())
+        self.wait_window(win)
+
     def ask_overwrite(self, folders: list[Path]) -> bool:
         """Окно: папки уже есть. «Перезаписать» (красная) или «Отмена» (серая)."""
         win = ctk.CTkToplevel(self)
         win.title("Папки уже есть")
         win.geometry(f"520x340+{self.winfo_rootx() + 80}+{self.winfo_rooty() + 160}")
         win.transient(self)
+        win.after(250, lambda: self._set_icon(win))   # CTkToplevel на Windows ставит свою иконку через 200 мс
         answer = {"ok": False}
         ctk.CTkLabel(win, text=f"В папке для результата уже есть папки ({len(folders)} шт.).\n"
                                "Перезаписать: эти папки будут удалены целиком и созданы заново.",
@@ -283,7 +391,7 @@ class MainWindow(ctk.CTk, TkinterDnD.DnDWrapper):
         ctk.CTkButton(btns, text="Перезаписать", command=lambda: close(True), **RED_BTN).pack(
             side="right", padx=(0, 8))
         win.protocol("WM_DELETE_WINDOW", lambda: close(False))
-        win.after(50, win.grab_set)      # модальное окно: основное окно ждёт ответа
+        win.after(50, lambda: (win.grab_set(), win.focus_force()))   # модальное окно: основное окно ждёт ответа
         self.wait_window(win)
         return answer["ok"]
 

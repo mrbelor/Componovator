@@ -95,20 +95,31 @@ class MainController:
     # ── файлы Word ────────────────────────────────────────────────────────────
 
     @_idle
-    def drop(self, paths: list[Path]):
-        """Excel - в главную таблицу, Word - в список писем. Решает только расширение."""
-        tables = [p for p in paths if p.suffix.lower() in TABLE_EXTS]
-        words = [p for p in paths if p.suffix.lower() in WORD_EXTS]
-        other = [p.name for p in paths if p.suffix.lower() not in TABLE_EXTS + WORD_EXTS]
-        if len(tables) > 1:
-            self.view.set_status("Перетащите только одну таблицу Excel.", "red")
+    def drop_table(self, paths: list[Path]):
+        """Файлы брошены на зону главной таблицы: нужен ровно один Excel."""
+        names = ", ".join(p.name for p in paths)
+        if len(paths) != 1 or paths[0].suffix.lower() not in TABLE_EXTS:
+            self.view.show_error(
+                "Не тот файл",
+                "Главная таблица - это один файл Excel (.xls или .xlsx).\n\n"
+                f"Перетащено: {names}\n\nФайлы Word перетащите ниже, в зону «Письма».")
             return
-        if tables:
-            self.open_table(tables[0])
+        self.open_table(paths[0])
+
+    @_idle
+    def drop_words(self, paths: list[Path]):
+        """Файлы брошены на зону писем: берутся только Word, про остальные - окно с ошибкой."""
+        words = [p for p in paths if p.suffix.lower() in WORD_EXTS]
+        other = [p.name for p in paths if p.suffix.lower() not in WORD_EXTS]
         for p in words:
             self.add_word(p)
         if other:
-            self.view.set_status(f"Пропущены файлы не Word и не Excel: {', '.join(other)}", "orange")
+            hint = ("\n\nТаблицу Excel перетащите выше, в зону «Главная таблица»."
+                    if any(Path(n).suffix.lower() in TABLE_EXTS for n in other) else "")
+            self.view.show_error(
+                "Не тот файл",
+                "Письма - это файлы Word (.docx или .doc).\n\n"
+                f"Не добавлены: {', '.join(other)}{hint}")
 
     @_idle
     def add_word(self, path: Path):
