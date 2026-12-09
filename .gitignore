@@ -1,0 +1,21 @@
+# Драфты
+release_draft.txt
+_version.py
+commit_note.txt
+
+# Сборка
+*.spec
+dist/
+build/
+deleteme*
+
+# Python
+__pycache__/
+*.py[cod]
+
+# ОС и Office
+.DS_Store
+~$*
+
+# Настройки окна пользователя
+.gui_prefs.json
