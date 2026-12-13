@@ -5,9 +5,9 @@
 Адрес берётся из текста страницы.
 
 Пакеты 1, 2, 3:
-- Письмо начинается на странице, где есть "по адресу:".
-- Следующие страницы без "по адресу:" - продолжение того же письма.
-- Адрес - текст после "по адресу:" до пустой строки.
+- Письмо начинается на странице, где есть "по адресу:" или строка "Адрес:" (регистр не важен).
+- Следующие страницы без начала письма - продолжение того же письма.
+- Адрес - текст после маркера до пустой строки или заголовка текста письма (хвост "№ л/с ..." отбрасывается).
 
 Пакет УК:
 - Письмо = ровно 2 страницы: письмо в УК и реестр.
@@ -25,7 +25,16 @@ from pypdf import PdfReader
 
 from .errors import UserError
 
-START = "по адресу:"
+_START_RE = re.compile(r"(?:\bпо\s+адресу|(?:^|\n)\s*адрес)\s*:", re.I)
+_END_RE = re.compile(
+    r"\n\s*\n"
+    r"|\n\s*Настоящий\s+акт\b"
+    r"|\n\s*Уведомление\s+о\b"
+    r"|\n\s*Сопроводительное\s+письмо\b"
+    r"|\n\s*Уважаемый\b",
+    re.I,
+)
+_LS_TAIL_RE = re.compile(r",?\s*(?:№\s*)?л/с\b.*$", re.I)
 UK_PAGES = 2
 UK_MARK = "Реестр"
 
@@ -55,22 +64,22 @@ def split_letters(pages: list[str], source: Path) -> list[Letter]:
     """Пакеты 1, 2, 3."""
     letters: list[Letter] = []
     for i, text in enumerate(pages):
-        pos = text.find(START)
-        if pos < 0:
+        m = _START_RE.search(text)
+        if not m:
             if not letters:
                 raise UserError(
                     f'Файл "{source.name}", страница {i + 1}: перед ней нет начала письма '
-                    f'(слов "{START}"). Проверьте, что выбран правильный пакет.')
+                    '(слов "по адресу:" или "Адрес:"). Проверьте, что выбран правильный пакет.')
             letters[-1].pages.append(i)
             continue
-        rest = text[pos + len(START):]
-        block = re.split(r"\n\s*\n", rest, maxsplit=1)[0]
-        address = _flat(block).rstrip(" .")
+        rest = text[m.end():]
+        block = _END_RE.split(rest, maxsplit=1)[0]
+        address = _LS_TAIL_RE.sub("", _flat(block)).rstrip(" .,")
         if not address:
-            raise UserError(f'Файл "{source.name}", страница {i + 1}: после "{START}" нет адреса.')
+            raise UserError(f'Файл "{source.name}", страница {i + 1}: после "{m.group(0).strip()}" нет адреса.')
         letters.append(Letter(source, [i], [address]))
     if not letters:
-        raise UserError(f'В файле "{source.name}" не найдено ни одного письма (слов "{START}").')
+        raise UserError(f'В файле "{source.name}" не найдено ни одного письма (слов "по адресу:" или "Адрес:").')
     return letters
 
 

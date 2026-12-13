@@ -27,8 +27,18 @@ from constants import resource
 from .address_module import AddressNormaliser
 
 _SKIP = {"индекс", "обл", "р-н", "г", "с", "п", "рп", "нп"}
-_STREET = {"тер", "мкр", "кв-л", "ш", "пр-кт", "ул", "пер", "наб", "бул", "пл", "туп", "жд ст"}
+_STREET = {"тер", "мкр", "кв-л", "ш", "пр-кт", "пр-д", "ул", "пер", "наб", "бул", "пл", "туп", "жд ст"}
 _HOUSE_LETTER = re.compile(r"^(\d[\d/]*)\s*([а-я])$")
+# В реестрах УК и некоторых таблицах перед д./корп./лит./кв. нет запятой:
+# "Жуковского Д 115 Кв 44", "д. 21 корп.1". Делим их на части до разбора по запятым.
+_INLINE_NUM = re.compile(
+    r"(?<![,\s])\s+((?:д|дом|дм|корп|корпус|кор|стр|строение|кв|квартира|кв-ра|оф|офис)(?:\.\s*|\s+)(?=\d))",
+    re.I,
+)
+_INLINE_LIT = re.compile(
+    r"(?<![,\s])\s+((?:лит|литера|литер)(?:\.\s*|\s+)(?=[а-яёa-z](?:\b|[^а-яёa-z])))",
+    re.I,
+)
 
 _normaliser: AddressNormaliser | None = None
 
@@ -60,8 +70,9 @@ class AddressKey:
 
 def address_key(raw: str) -> AddressKey:
     n = _norm()
+    prepared = _INLINE_LIT.sub(r", \1", _INLINE_NUM.sub(r", \1", raw))
     fixed, streets, unknown = set(), set(), set()
-    for chunk in raw.split(","):
+    for chunk in prepared.split(","):
         chunk = n._clean(chunk)
         if not chunk:
             continue
